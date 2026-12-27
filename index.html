@@ -56,7 +56,6 @@
             transform: scale(1.02);
         }
 
-        /* Tối ưu hiển thị và tự động co giãn khung hình trên điện thoại (Dọc / Ngang) */
         @media (max-width: 768px) {
             body { padding: 5px; }
             .container { padding-left: 10px; padding-right: 10px; max-width: 100% !important; }
@@ -137,7 +136,7 @@
                     <label class="form-label small text-muted fw-bold">1. CHỌN TÊN HỌC SINH:</label>
                     <div class="input-group">
                         <span class="input-group-text bg-white"><i class="fa-solid fa-address-book text-muted"></i></span>
-                        <select id="studentSelect" class="form-select" onchange="resetVerification()" disabled>
+                        <select id="studentSelect" class="form-select" onchange="handleStudentChange()" disabled>
                             <option value="">-- Đang tải học sinh... --</option>
                         </select>
                     </div>
@@ -146,7 +145,7 @@
                     <label class="form-label small text-muted fw-bold">2. CHỌN KHÓA HỌC:</label>
                     <div class="input-group">
                         <span class="input-group-text bg-white"><i class="fa-solid fa-graduation-cap text-muted"></i></span>
-                        <select id="courseSelect" class="form-select">
+                        <select id="courseSelect" class="form-select" onchange="handleCourseChange()">
                             <option value="ALL">-- Tất cả khóa học --</option>
                         </select>
                     </div>
@@ -155,7 +154,7 @@
                     <label class="form-label small text-muted fw-bold">3. NHẬP MẬT KHẨU:</label>
                     <div class="input-group">
                         <span class="input-group-text bg-white"><i class="fa-solid fa-key text-muted"></i></span>
-                        <input type="password" id="passwordInp" class="form-control" placeholder="Nhập mã pin...">
+                        <input type="password" id="passwordInp" class="form-control" placeholder="Nhập mã pin..." onkeydown="if(event.key==='Enter') handleVerifyAndSearch()">
                     </div>
                 </div>
                 <div class="col-md-2 d-flex align-items-end">
@@ -245,16 +244,51 @@
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
     <script>
-        const CONFIG_API_URL = "https://script.google.com/macros/s/AKfycbxAs9oLi3L7ebVtpGO1kUNvZem9ZwPwvsz4vwMzGiLAn2wigK8CpfR9qVVEVMnct0AkJQ/exec"; 
-       
+        const CONFIG_API_URL = "https://script.google.com/macros/s/AKfycbztzDH6C-ZUFqklNnu01zPP0wp138Gx1yD6wtgyvosuuqli1d6bfkBe8UosrNdCJJsSIg/exec"; 
+        
         let studentDataRecords = [];
         let studentCredentials = {};
+        let studentCredentialsNormalized = {};
+        let courseMap = {};
+        let allCoursesList = [];
         let lessonImageMap = {};
+        let lessonVideoMap = {};
+        let isVerified = false;
+        let verifiedStudentKey = "";
+
+        function normalizeStr(val) {
+            return (val === undefined || val === null) ? "" : val.toString().trim();
+        }
+
+        function normalizeKey(val) {
+            return normalizeStr(val).toUpperCase();
+        }
+
+        function extractCourseCode(record) {
+            const explicitCode = normalizeKey(record["Mã Khóa Học"] || record["Khóa Học"]);
+            if (explicitCode && explicitCode !== "TẤT CẢ" && explicitCode !== "ALL") {
+                return explicitCode;
+            }
+            const lesson = normalizeStr(record["Bài Học"]);
+            if (lesson.includes("-")) {
+                return lesson.split("-")[0].trim().toUpperCase();
+            }
+            const match = lesson.match(/^([A-Za-z]+)/);
+            return match ? match[1].toUpperCase() : "KHÁC";
+        }
+
+        function getRecordStudentName(record) {
+            return normalizeStr(record["Học Sinh"] || record["Họ và Tên Học Sinh"]);
+        }
+
+        function getCourseLabel(code) {
+            const key = normalizeKey(code);
+            return courseMap[key] || key;
+        }
 
         function formatDriveUrl(rawUrl) {
             if (!rawUrl) return "https://via.placeholder.com/600x400?text=Chua+co+anh+mo+hinh";
             rawUrl = rawUrl.trim();
-            
             let fileId = "";
             let match = rawUrl.match(/\/d\/([^\/]+)/) || rawUrl.match(/id=([^&]+)/);
             if (match && match[1]) {
@@ -262,7 +296,6 @@
             } else if (!rawUrl.includes("http")) {
                 fileId = rawUrl;
             }
-
             return fileId ? `https://lh3.googleusercontent.com/d/${fileId}` : rawUrl;
         }
 
@@ -277,7 +310,6 @@
         function formatYoutubeEmbedUrl(url) {
             let videoId = getYoutubeId(url);
             if (!videoId) return url;
-            
             let currentOrigin = window.location.origin;
             if (currentOrigin === "null" || !currentOrigin || currentOrigin.startsWith("file://")) {
                 return `https://www.youtube.com/embed/${videoId}?autoplay=1&rel=0`;
@@ -285,42 +317,89 @@
             return `https://www.youtube.com/embed/${videoId}?autoplay=1&rel=0&origin=${encodeURIComponent(currentOrigin)}`;
         }
 
-        function processCommentWithYoutube(commentText) {
-            if (!commentText || commentText.toString().trim() === "") return "-";
-            
+        function processCommentWithYoutube(commentText, fallbackVideoUrl) {
+            let text = normalizeStr(commentText);
             const youtubeRegex = /(https?:\/\/(?:www\.)?(?:youtube\.com\/(?:watch\?v=|shorts\/)|youtu\.be\/)[^\s<]+)/gi;
             
-            let hasYoutube = youtubeRegex.test(commentText);
-            if (hasYoutube) {
-                return commentText.replace(youtubeRegex, function(url) {
+            if (text && youtubeRegex.test(text)) {
+                return text.replace(youtubeRegex, function(url) {
                     let cleanUrl = url.replace(/['"]/g, '');
                     return `<br><a class="youtube-btn" onclick="openVideoModal('${cleanUrl}')"><i class="fa-brands fa-youtube"></i> Xem Video Trực Tiếp</a>`;
                 });
             }
 
-            return commentText;
+            if (fallbackVideoUrl) {
+                const prefix = text ? `${text}<br>` : "";
+                return `${prefix}<a class="youtube-btn" onclick="openVideoModal('${fallbackVideoUrl.replace(/'/g, "\\'")}')"><i class="fa-brands fa-youtube"></i> Xem Video Trực Tiếp</a>`;
+            }
+
+            return text || "-";
         }
 
         async function fetchStudentData() {
             try {
                 const response = await fetch(CONFIG_API_URL);
                 const masterData = await response.json();
+
+                if (masterData.ok === false) {
+                    throw new Error(masterData.error || "Apps Script trả về lỗi.");
+                }
                 
                 studentDataRecords = masterData.scoreList || [];
                 studentCredentials = masterData.studentCredentials || {};
+                studentCredentialsNormalized = masterData.studentCredentialsNormalized || {};
+                courseMap = masterData.courseMap || {};
                 lessonImageMap = masterData.lessonImages || {};
+                lessonVideoMap = masterData.lessonVideos || {};
+
+                // Tự động chuẩn hóa key credentials nếu backend cũ chưa có studentCredentialsNormalized
+                Object.keys(studentCredentials).forEach(k => {
+                    const nk = normalizeKey(k);
+                    if (nk && studentCredentials[k] !== undefined && studentCredentials[k] !== null && normalizeStr(studentCredentials[k]) !== "") {
+                        studentCredentialsNormalized[nk] = normalizeStr(studentCredentials[k]);
+                    }
+                });
+
+                // Tổng hợp danh sách học sinh từ cả studentList lẫn scoreList
+                const nameMap = new Map();
+                (masterData.studentList || []).forEach(n => {
+                    const clean = normalizeStr(n);
+                    if (clean) nameMap.set(normalizeKey(clean), clean);
+                });
+                studentDataRecords.forEach(rec => {
+                    const clean = getRecordStudentName(rec);
+                    if (clean && !nameMap.has(normalizeKey(clean))) {
+                        nameMap.set(normalizeKey(clean), clean);
+                    }
+                });
+
+                // Tổng hợp danh sách mã môn học từ courseList, courseMap và scoreList
+                const courseSet = new Set();
+                (masterData.courseList || []).forEach(c => {
+                    const code = normalizeKey(c);
+                    if (code && code !== "ALL" && code !== "TẤT CẢ") courseSet.add(code);
+                });
+                Object.keys(courseMap).forEach(c => {
+                    const code = normalizeKey(c);
+                    if (code) courseSet.add(code);
+                });
+                studentDataRecords.forEach(rec => {
+                    const code = extractCourseCode(rec);
+                    if (code && code !== "KHÁC") courseSet.add(code);
+                });
+                allCoursesList = Array.from(courseSet).sort();
                 
                 document.getElementById('loading').classList.add('d-none');
                 document.getElementById('emptyState').classList.remove('d-none');
                 
-                populateStudentDropdown(masterData.studentList || []);
-                populateCourseDropdown(masterData.courseList || []);
+                populateStudentDropdown(Array.from(nameMap.values()));
+                populateCourseDropdown(allCoursesList);
             } catch (error) {
-                console.error("Lỗi:", error);
+                console.error("Lỗi đồng bộ:", error);
                 document.getElementById('loading').innerHTML = `
                     <div class="text-danger text-center">
                         <i class="fa-solid fa-circle-exclamation fa-2x mb-2"></i>
-                        <p class="mb-0 small">Không thể đồng bộ API cấu hình. Vui lòng kiểm tra lại Google Script.</p>
+                        <p class="mb-0 small">Không thể đồng bộ API cấu hình (${error.message}). Vui lòng kiểm tra lại Google Script.</p>
                     </div>`;
             }
         }
@@ -329,9 +408,9 @@
             const selectEl = document.getElementById('studentSelect');
             selectEl.innerHTML = '<option value="">-- Chọn tên học sinh --</option>';
             
-            let uniqueNames = [...new Set(nameList)].sort();
-            uniqueNames.forEach(name => {
-                let option = document.createElement('option');
+            const sortedNames = [...nameList].sort((a, b) => a.localeCompare(b, 'vi'));
+            sortedNames.forEach(name => {
+                const option = document.createElement('option');
                 option.value = name;
                 option.textContent = name;
                 selectEl.appendChild(option);
@@ -340,29 +419,63 @@
             selectEl.disabled = false;
         }
 
-        function populateCourseDropdown(courseList) {
+        function populateCourseDropdown(courseList, preserveValue = "ALL") {
             const selectEl = document.getElementById('courseSelect');
             selectEl.innerHTML = '<option value="ALL">-- Tất cả khóa học --</option>';
             
-            let uniqueCourses = [...new Set(courseList)].sort();
-            uniqueCourses.forEach(course => {
-                let option = document.createElement('option');
-                option.value = course;
-                option.textContent = course;
+            courseList.forEach(code => {
+                const option = document.createElement('option');
+                option.value = code;
+                option.textContent = getCourseLabel(code);
                 selectEl.appendChild(option);
             });
+
+            if (preserveValue === "ALL" || courseList.includes(preserveValue)) {
+                selectEl.value = preserveValue;
+            } else {
+                selectEl.value = "ALL";
+            }
         }
 
-        function resetVerification() {
+        function handleStudentChange() {
+            isVerified = false;
+            verifiedStudentKey = "";
             document.getElementById('passwordInp').value = "";
             document.getElementById('tableWrapper').classList.add('d-none');
             document.getElementById('emptyState').classList.remove('d-none');
+
+            const selectedName = document.getElementById('studentSelect').value;
+            if (!selectedName) {
+                populateCourseDropdown(allCoursesList, "ALL");
+                return;
+            }
+
+            // Lọc các khóa học mà học sinh này có điểm (nếu chưa có điểm thì hiển thị toàn bộ danh sách môn)
+            const selectedKey = normalizeKey(selectedName);
+            const studentCourses = new Set();
+            studentDataRecords.forEach(rec => {
+                if (getRecordStudentName(rec).toUpperCase() === selectedKey) {
+                    const code = extractCourseCode(rec);
+                    if (code && code !== "KHÁC") studentCourses.add(code);
+                }
+            });
+
+            const listToShow = studentCourses.size > 0 ? Array.from(studentCourses).sort() : allCoursesList;
+            populateCourseDropdown(listToShow, "ALL");
+        }
+
+        function handleCourseChange() {
+            const selectedName = document.getElementById('studentSelect').value;
+            const selectedKey = normalizeKey(selectedName);
+            if (isVerified && selectedKey && verifiedStudentKey === selectedKey) {
+                filterAndRenderScores(selectedKey, document.getElementById('courseSelect').value);
+            }
         }
 
         function handleVerifyAndSearch() {
             const selectedName = document.getElementById('studentSelect').value;
             const selectedCourse = document.getElementById('courseSelect').value;
-            const enteredPass = document.getElementById('passwordInp').value.trim();
+            const enteredPass = normalizeStr(document.getElementById('passwordInp').value);
             const tableWrapper = document.getElementById('tableWrapper');
             const emptyState = document.getElementById('emptyState');
 
@@ -371,25 +484,39 @@
                 return;
             }
 
-            // Kiểm tra mật khẩu (Nếu là ADMIN/admin HOẶC đúng mật khẩu cá nhân của học sinh đó)
-            const correctPass = studentCredentials[selectedName] ? studentCredentials[selectedName].toString().trim() : "";
-            const isAdmin = (enteredPass === "ADMIN" || enteredPass === "admin");
+            const selectedKey = normalizeKey(selectedName);
+            const correctPass = normalizeStr(
+                studentCredentials[selectedName] !== undefined
+                    ? studentCredentials[selectedName]
+                    : studentCredentialsNormalized[selectedKey]
+            );
+            const isAdmin = enteredPass.toUpperCase() === "ADMIN";
 
-            if (!isAdmin && enteredPass !== correctPass) {
+            if (!isAdmin && (!correctPass || enteredPass !== correctPass)) {
+                isVerified = false;
+                verifiedStudentKey = "";
                 alert("Mật khẩu truy cập chưa chính xác! Vui lòng kiểm tra lại.");
                 tableWrapper.classList.add('d-none');
                 emptyState.classList.remove('d-none');
                 return;
             }
 
-            // Lọc đúng dữ liệu của học sinh đang được chọn
+            isVerified = true;
+            verifiedStudentKey = selectedKey;
+            filterAndRenderScores(selectedKey, selectedCourse);
+        }
+
+        function filterAndRenderScores(selectedKey, selectedCourse) {
+            const tableWrapper = document.getElementById('tableWrapper');
+            const emptyState = document.getElementById('emptyState');
+            const targetCourse = normalizeKey(selectedCourse);
+
             const filteredScores = studentDataRecords.filter(item => {
-                let currentName = item["Họ và Tên Học Sinh"] || "";
-                let currentCourse = item["Khóa Học"] || "TẤT CẢ";
+                const currentNameKey = getRecordStudentName(item).toUpperCase();
+                const currentCourseCode = extractCourseCode(item);
                 
-                let matchName = currentName.toString().trim() === selectedName.trim();
-                let matchCourse = (selectedCourse === "ALL") || (currentCourse.trim() === selectedCourse.trim());
-                
+                const matchName = currentNameKey === selectedKey;
+                const matchCourse = (targetCourse === "ALL") || (currentCourseCode === targetCourse);
                 return matchName && matchCourse;
             });
 
@@ -408,41 +535,44 @@
             }
 
             dataList.forEach(student => {
-                let name = student["Họ và Tên Học Sinh"] || "Chưa rõ";
-                let course = student["Khóa Học"] || "-";
-                let lesson = student["Bài Học"] || "-";
+                const name = getRecordStudentName(student) || "Chưa rõ";
+                const courseCode = extractCourseCode(student);
+                const lesson = normalizeStr(student["Bài Học"]) || "-";
                 
                 let date = "-";
                 if (student["Ngày Học"]) {
-                    let parsedDate = new Date(student["Ngày Học"]);
+                    const parsedDate = new Date(student["Ngày Học"]);
                     if (!isNaN(parsedDate)) {
                         date = parsedDate.toLocaleDateString('vi-VN');
+                    } else {
+                        date = normalizeStr(student["Ngày Học"]);
                     }
                 }
                 
-                let p1 = parseFloat(student["Tiêu chí 1: Tư duy logic & Lập trình (1-5)"]) || 0;
-                let p2 = parseFloat(student["Tiêu chí 2: Kỹ năng lắp ráp Robot (1-5)"]) || 0;
-                let p3 = parseFloat(student["Tiêu chí 3: Giải quyết vấn đề & Sáng tạo (1-5)"]) || 0;
+                const p1 = parseFloat(student["Tiêu chí 1: Tư duy logic & Lập trình (1-5)"]) || 0;
+                const p2 = parseFloat(student["Tiêu chí 2: Kỹ năng lắp ráp Robot (1-5)"]) || 0;
+                const p3 = parseFloat(student["Tiêu chí 3: Giải quyết vấn đề & Sáng tạo (1-5)"]) || 0;
                 
-                let rawHomework = student["Điểm bài tập"] !== undefined ? student["Điểm bài tập"] : student["Điểm Bài Tập"];
-                let p4 = (rawHomework !== undefined && rawHomework !== null && rawHomework !== "") ? parseFloat(rawHomework) : null;
-                let homeworkDisplay = (p4 !== null && !isNaN(p4)) ? p4 : "-";
+                const rawHomework = student["Điểm bài tập"] !== undefined ? student["Điểm bài tập"] : student["Điểm Bài Tập"];
+                const p4 = (rawHomework !== undefined && rawHomework !== null && rawHomework !== "") ? parseFloat(rawHomework) : null;
+                const homeworkDisplay = (p4 !== null && !isNaN(p4)) ? p4 : "-";
                 
-                let rawComment = student["Nhận xét chi tiết / Đánh giá chung"] || student["Nhận xét chi tiết"] || "";
-                let formattedComment = processCommentWithYoutube(rawComment);
+                const rawComment = student["Nhận xét chi tiết / Đánh giá chung"] || student["Nhận xét chi tiết"] || "";
+                const fallbackVideo = lessonVideoMap[lesson] || "";
+                const formattedComment = processCommentWithYoutube(rawComment, fallbackVideo);
 
-                let avg = ((p1 + p2 + p3) / 3).toFixed(1);
+                const avg = ((p1 + p2 + p3) / 3).toFixed(1);
                 
                 let badgeClass = "bg-average";
                 if (avg >= 4.5) badgeClass = "bg-excellent";
                 else if (avg >= 3.5) badgeClass = "bg-good";
 
-                let noteAlignClass = (formattedComment === "-") ? "text-center" : "";
+                const noteAlignClass = (formattedComment === "-") ? "text-center" : "";
 
                 tbody.innerHTML += `
                     <tr>
                         <td><strong>${name}</strong></td>
-                        <td class="text-center"><span class="badge badge-course">${course}</span></td>
+                        <td class="text-center"><span class="badge badge-course" title="${getCourseLabel(courseCode)}">${courseCode}</span></td>
                         <td>
                             <a class="lesson-link" onclick="openLessonModal('${lesson.replace(/'/g, "\\'")}')">
                                 <i class="fa-solid fa-eye me-1"></i>${lesson}
@@ -475,7 +605,7 @@
             const embedUrl = formatYoutubeEmbedUrl(videoUrl);
             const directBtn = document.getElementById('directYoutubeLink');
             
-            let videoId = getYoutubeId(videoUrl);
+            const videoId = getYoutubeId(videoUrl);
             directBtn.href = videoId ? `https://www.youtube.com/watch?v=${videoId}` : videoUrl;
 
             document.getElementById('youtubeIframe').src = embedUrl;
